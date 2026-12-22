@@ -1,8 +1,4 @@
-declare const plugin: ((input: any) => Promise<any>) & {
-  maskSecrets?: (text: unknown) => {
-    masked: string;
-    report: { triggered: boolean; countsByLabel: Record<string, number> };
-  };
-};
+import type { Plugin } from "@opencode/plugin"
 
-export default plugin;
+declare const plugin: ReturnType<typeof Plugin.define>
+export default plugin

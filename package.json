@@ -1,42 +1,44 @@
 {
-  "name": "opencode-redactor",
-  "version": "0.1.1",
-  "description": "OpenCode redaction plugin to mask secrets and high-entropy strings before sending to LLM providers",
+  "name": "opencode-redactor-v2",
+  "version": "0.2.0",
+  "description": "OpenCode V2 plugin that masks secrets and high-entropy strings before they reach LLM providers",
   "keywords": [
     "masking",
     "opencode",
     "opencode-plugin",
+    "opencode-v2",
     "secrets"
   ],
   "license": "MIT",
   "author": "pratikbin",
+  "contributors": [
+    "nezorflame"
+  ],
   "files": [
-    "dist/",
-    "index.js",
+    "index.ts",
     "index.d.ts",
+    "opencode-redactor.ts",
     "README.md",
     "LICENSE"
   ],
   "type": "module",
-  "main": "./index.js",
+  "main": "./index.ts",
   "types": "./index.d.ts",
   "exports": {
     ".": {
       "types": "./index.d.ts",
-      "default": "./index.js"
+      "default": "./index.ts"
     }
   },
   "publishConfig": {
     "access": "public"
   },
   "scripts": {
-    "build": "bun build opencode-redactor.ts --outdir dist --minify --target=bun",
     "test": "bun test",
     "format": "oxfmt *.ts",
     "format:check": "oxfmt --check *.ts",
     "lint": "oxlint *.ts",
-    "lint:fix": "oxlint --fix *.ts",
-    "prepublishOnly": "bun run build"
+    "lint:fix": "oxlint --fix *.ts"
   },
   "devDependencies": {
     "oxfmt": "^0.31.0",

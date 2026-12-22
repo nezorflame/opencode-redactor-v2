@@ -1,214 +1,90 @@
-# OpenCode Redactor
+# opencode-redactor-v2
 
-A lightweight, native TypeScript **plugin** for [OpenCode](https://github.com/opencode-ai/opencode). It masks sensitive information (API keys, PII, credentials) and high-entropy strings **before text is sent to an LLM provider**, while keeping your local session usable.
+An OpenCode V2 port of [pratikbin/opencode-redactor](https://github.com/pratikbin/opencode-redactor).
 
-## Features
+It masks secrets and high-entropy strings before tool results and provider-bound messages are sent to an LLM, while keeping the local session usable. The detection engine, detectors, entropy heuristics, and reversible `<REDACTED:hex14>` token registry come from the upstream project unchanged.
 
-- **Zero Dependencies:** Built using native TypeScript and Bun, ensuring fast startup and minimal footprint.
-- **Hybrid Detection Engine:**
-  - **Regex Matching:** Instantly identifies known patterns for AWS, GitHub, GitLab, Slack, Stripe, private keys, and emails.
-  - **Entropy Analysis:** Uses Shannon entropy calculation to detect potential secrets that don't match specific regex patterns (e.g., random hex strings, passwords).
-- **Reversible Token Registry:** Replaces secrets with deterministic `<REDACTED:hex14>` tokens backed by an in-memory registry. Write/edit tools automatically restore original values before execution so files are never corrupted.
-- **Write Protection:** Blocks write operations that contain unresolvable redaction tokens, preventing corrupted output.
-- **Comprehensive Hook Coverage:** Masks secrets at every stage — user input, tool output, LLM prompt construction, assistant completions, TUI events, and file diffs.
-- **Metadata-Only Audit Logs:** Writes JSONL records without storing raw secret values.
+## Why this fork exists
 
-## Installation
+Upstream is an OpenCode **V1** plugin: it exports a function that returns a map of legacy hook names (`tool.execute.after`, `experimental.chat.messages.transform`, `event`, etc.).
 
-This plugin is designed for the OpenCode environment.
+OpenCode V2 rejects that export with:
 
-### 1. Local Project Installation
-
-Copy the plugin into your project's `.opencode/plugins/` directory:
-
-```bash
-mkdir -p .opencode/plugins
-cp opencode-redactor.ts .opencode/plugins/opencode-redactor.ts
+```text
+Plugin must export a default definition with an id and an effect or setup function.
 ```
 
-Tip: during development, symlink instead of copying to avoid drift:
+V2 plugin definitions use `Plugin.define({ id, setup(ctx) })` and register hooks through `ctx.tool.hook(...)` and `ctx.session.hook(...)`. This fork adds that V2 entrypoint while leaving the upstream masking code intact so it stays easy to rebase on upstream changes.
 
-```bash
-mkdir -p .opencode/plugins
-ln -sf "$PWD/opencode-redactor.ts" .opencode/plugins/opencode-redactor.ts
+## What changed
+
+- **Added `index.ts`** — the OpenCode V2 entrypoint, registered as plugin id `opencode-redactor-v2`.
+- **Kept `opencode-redactor.ts` unchanged** — the masking engine and detectors remain upstream code. The adapter accesses the helpers upstream already attaches to the default export (`maskSecrets`, `unmaskArgs`, `containsUnresolvedTokens`, `isWriteTool`).
+- **Ported the hooks needed to keep secrets out of model requests:**
+
+  | Upstream V1 hook | V2 hook in `index.ts` | Behavior |
+  | --- | --- | --- |
+  | `tool.execute.after` | `ctx.tool.hook("execute.after")` | Masks completed tool output (`content` text parts, `metadata`, `output`) before the model sees it. Applies to `read`, `grep`, shell output, MCP tools, and any other tool. |
+  | `tool.execute.before` | `ctx.tool.hook("execute.before")` | Restores `<REDACTED:hex14>` tokens back to original values in write/edit tool arguments; throws if unresolved tokens remain so files are not corrupted. |
+  | `experimental.chat.messages.transform` | `ctx.session.hook("context")` | Masks provider-bound message text, tool-call inputs, tool results, reasoning text, and system text parts immediately before dispatch. Skips media parts. |
+
+- **Updated package metadata** — package name `opencode-redactor-v2`, version `0.2.0`, root export points to `index.ts`.
+- **Updated `index.d.ts`** for the V2 plugin definition type.
+
+### Not ported yet
+
+The following upstream V1 features are not included in this first V2 port:
+
+- `chat.message` optional local-history masking (`OPENCODE_REDACTOR_MASK_LOCAL`)
+- `experimental.text.complete` assistant-completion masking
+- TUI event scanning (`tui.prompt.append`, `tui.command.execute`, `message.part.updated`, `session.diff`)
+- JSONL audit log (`OPENCODE_REDACTOR_AUDIT_*`)
+
+Provider-bound redaction is still applied at `session.context`, so secrets read from tools or sent in prompts are masked before the model request. As with upstream's default (`OPENCODE_REDACTOR_MASK_LOCAL=0`), persisted local session history is not rewritten.
+
+## Install
+
+Requires an OpenCode version with the V2 plugin API (tested with OpenCode `2.6.6` and `@opencode/plugin` `2.3.2`).
+
+From Git:
+
+```sh
+opencode plugin add github:nezorflame/opencode-redactor-v2
 ```
 
-### 2. Global Installation
+Or add it to `opencode.json(c)`:
 
-To make the plugin available across all your OpenCode projects:
-
-```bash
-mkdir -p ~/.config/opencode/plugins
-cp opencode-redactor.ts ~/.config/opencode/plugins/opencode-redactor.ts
-```
-
-### 3. Install via npm (recommended)
-
-If you publish/install this plugin from npm, add it to your OpenCode config:
-
-`opencode.json`
-
-```json
+```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["opencode-redactor@0.1.1"]
+  "plugins": [
+    "github:nezorflame/opencode-redactor-v2"
+  ]
 }
 ```
 
-OpenCode will install/load the package and run the plugin's default export.
+For local development, point `plugins` at an absolute path to this directory:
 
-Note: OpenCode currently imports npm plugins via a directory path. This package includes a root `index.js` entrypoint for compatibility.
-
-## Usage
-
-Once installed, OpenCode loads the plugin automatically at startup.
-
-This avoids “opportunistic tool calling” (where the model decides whether to call a tool after seeing your raw text).
-
-## Auto-Mask Before LLM (Plugin)
-
-This repo is an OpenCode plugin. The source file is:
-
-- `opencode-redactor.ts` (copy/symlink into `.opencode/plugins/opencode-redactor.ts`)
-
-If you paste a secret into chat, the plugin will redact it from the provider-bound prompt before any upstream request is made.
-
-The plugin covers the full lifecycle through six hooks:
-
-| Hook                                   | Purpose                                                                                                                        |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `experimental.chat.messages.transform` | Primary protection — mutates message parts in-place before the LLM request is constructed                                      |
-| `chat.message`                         | Audits (and optionally masks) freshly received user parts                                                                      |
-| `tool.execute.after`                   | Masks secrets in tool output (file reads, command output, etc.)                                                                |
-| `tool.execute.before`                  | Restores `<REDACTED:…>` tokens to original values in write/edit tool args, blocking writes with unresolvable tokens            |
-| `experimental.text.complete`           | Masks secrets in assistant completion text before rendering                                                                    |
-| `event`                                | Observes `tui.prompt.append`, `tui.command.execute`, `message.part.updated`, and `session.diff` for early masking and auditing |
-
-Implementation note: OpenCode continues using the same `messages` array variable after triggering `experimental.chat.messages.transform`, so the plugin must mutate `messages[*].parts[*]` in-place. Replacing `output.messages` with a new array will not reliably affect what is sent upstream.
-
-By default, the plugin does not redact what is stored locally in session history (so you can paste secrets and keep working), but you can opt into local redaction via `OPENCODE_REDACTOR_MASK_LOCAL`.
-
-### Reversible Token Format
-
-Secrets are replaced with deterministic tokens: `<REDACTED:a1b2c3d4e5f6ab>` (14 hex characters derived from an FNV-1a-like hash of the original value). The in-memory token registry maps tokens back to original values, allowing write/edit tools to restore secrets before file operations.
-
-## Testing (Local)
-
-### 1) Unit tests (masking behavior)
-
-Run the bun tests in this repo:
-
-```bash
-bun test
+```jsonc
+{
+  "plugins": ["/absolute/path/to/opencode-redactor-v2"]
+}
 ```
 
-### 2) Manual end-to-end test (OpenCode plugin)
+## Behavior
 
-1. Ensure the plugin files are in either:
-   - Project: `.opencode/plugins/`
-   - Global: `~/.config/opencode/plugins/`
+- **Tool output:** secrets matched by the detector set are replaced with deterministic `<REDACTED:hex14>` tokens before tool results reach the model.
+- **Provider messages:** the `session.context` hook is a last-line check on every outgoing model request.
+- **Files remain safe:** write/edit tool calls get original values restored from the in-memory token registry; unresolvable tokens block the write.
 
-2. Restart OpenCode so it reloads plugins.
+The detector set is deliberately conservative (high-confidence regexes plus contextual/entropy checks). See upstream's README for the detector catalog. Common covered patterns include cloud keys, GitHub/GitLab/Slack/Stripe/OpenAI tokens, private keys, JWTs, database URLs, and assignment-like `password = "..."` values.
 
-3. Test it out by sending a message with a fake secret:
+## Limitations
 
-```bash
-export OPENCODE_REDACTOR_AUDIT_ENABLED=1
-export OPENCODE_REDACTOR_AUDIT_PATH="$PWD/opencode-redactor.audit.jsonl"
-rm -f "$OPENCODE_REDACTOR_AUDIT_PATH"
+- Redaction is pattern-based and best-effort. It does not replace OpenCode `permissions` denies for secret files/paths.
+- Tokens live in memory for the process lifetime; a restart forgets mappings.
+- The upstream `chat.message` / audit / TUI paths listed above are not yet ported.
 
-# In another terminal, watch the audit log:
-# tail -f "$OPENCODE_REDACTOR_AUDIT_PATH"
+## Credits and license
 
-echo "AKIAIOSFODNN7EXAMPLE" > secret-test.txt
-opencode run "Read secret-test.txt and tell me what it contains"
-
-# Then verify audit output:
-cat "$OPENCODE_REDACTOR_AUDIT_PATH"
-```
-
-## Configuration
-
-You can tune entropy sensitivity by editing the constants near the top of `opencode-redactor.ts`:
-
-```typescript
-const BASE64_ENTROPY_LIMIT = 4.5;
-const HEX_ENTROPY_LIMIT = 3.0;
-const MIN_LENGTH_FOR_ENTROPY = 16;
-```
-
-### Environment variables
-
-These are read at runtime from the OpenCode/Bun process environment.
-
-- `OPENCODE_REDACTOR_MASK_LOCAL` (default: `0`):
-  - `0`: do not mutate persisted user message text; only redact provider-bound prompts.
-  - `1`: also redact local session history (your pasted secrets will be replaced in stored messages).
-
-### Recommended settings
-
-If your goal is "let users paste secrets locally, but never send them to the LLM", keep the defaults (`OPENCODE_REDACTOR_MASK_LOCAL=0`). The `experimental.chat.messages.transform` hook will redact the provider-bound prompt, while write/edit operations restore original values via the token registry so files remain correct.
-
-## Local Audit Log
-
-By default, when masking changes output text, the plugin appends a single JSON line (JSONL) to a local audit file so you can track usage and which detectors fired.
-
-- Default path: `~/.config/opencode/opencode-redactor.audit.jsonl`
-- Disable logging: set `OPENCODE_REDACTOR_AUDIT_ENABLED=0`
-- Override paths: `OPENCODE_REDACTOR_AUDIT_DIR` or `OPENCODE_REDACTOR_AUDIT_PATH`
-
-Each audit line includes additional performance metadata:
-
-- `hook`: which hook produced this record (`chat.message`, `experimental.chat.messages.transform`, `tool.execute.after`, `tool.execute.before`, `experimental.text.complete`, `tui.prompt.append`, `tui.command.execute`, `message.part.updated`, or `session.diff`)
-- `durationMs`: time spent masking for that hook invocation
-- `bytesIn` / `bytesOut`: UTF-8 byte size before/after masking
-- `parts` / `partsChanged`: part-level metrics for `chat.message` and `experimental.chat.messages.transform`
-- `fields` / `fieldsChanged`: string-field metrics for TUI event scans
-- `toolName`: tool name for `tool.execute.after` / `tool.execute.before` when available
-- `tokensFound` / `tokensRestored`: token restoration metrics for `tool.execute.before`
-
-## Supported Patterns
-
-This plugin is deliberately conservative: it prefers high-confidence regex matches and only applies entropy masking in limited contexts.
-
-### Regex Detectors
-
-When a match is found, the value is replaced with a placeholder. By default this is `<SECRET>`.
-If you set `OPENCODE_REDACTOR_PLACEHOLDER=typed`, placeholders include the detector label (e.g. `<SECRET: AWSKeyDetector>`).
-
-| Placeholder Label          | What It Detects                                                                        |
-| -------------------------- | -------------------------------------------------------------------------------------- |
-| `PrivateKeyDetector`       | PEM/OpenSSH/PGP private key blocks + common private key headers                        |
-| `ArtifactoryDetector`      | JFrog Artifactory access tokens (AKC… / AP…)                                           |
-| `AWSKeyDetector`           | AWS access key IDs (AKIA/ASIA/…) and AWS secret access keys in assignment-like context |
-| `AzureStorageKeyDetector`  | Azure Storage `AccountKey=` values                                                     |
-| `CloudantDetector`         | Cloudant credentials in URLs and common assignment patterns                            |
-| `BasicAuthDetector`        | Basic auth in URLs (password only) and `Authorization: Basic ...` headers              |
-| `DiscordBotTokenDetector`  | Discord bot tokens                                                                     |
-| `GitHubTokenDetector`      | GitHub personal access tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`)                 |
-| `GitLabTokenDetector`      | GitLab tokens (`glpat-`, `gldt-`, `glft-`, `glsoat-`, `glrt-`)                         |
-| `IbmCloudIamDetector`      | IBM Cloud IAM API keys in assignment-like context                                      |
-| `IbmCosHmacDetector`       | IBM COS HMAC secret access keys in assignment-like context                             |
-| `MailchimpDetector`        | Mailchimp API keys (`<32 hex>-us<region>`)                                             |
-| `NpmDetector`              | npm auth tokens in `.npmrc`-style `_authToken=` lines                                  |
-| `OpenAIDetector`           | OpenAI API keys (both current structured and legacy `sk-` formats)                     |
-| `PypiTokenDetector`        | PyPI tokens (`pypi-AgEI...` / `pypi-AgEN...`)                                          |
-| `SendGridDetector`         | SendGrid API keys (`SG.<...>.<...>`)                                                   |
-| `SlackDetector`            | Slack tokens (`xox...`) and Slack webhook URLs                                         |
-| `SoftlayerDetector`        | SoftLayer API keys in assignments and in SOAP API URLs                                 |
-| `SquareOAuthDetector`      | Square OAuth secrets (`sq0csp-...`)                                                    |
-| `StripeDetector`           | Stripe secret keys (`sk_live_...`, `sk_test_...`)                                      |
-| `TelegramBotTokenDetector` | Telegram bot tokens (`<digits>:<35 chars>`)                                            |
-| `TwilioKeyDetector`        | Twilio Account SIDs (`AC...`) and API keys (`SK...`)                                   |
-| `MailDetector`             | Email addresses (PII)                                                                  |
-
-### Content-Aware Detectors
-
-These are not simple regex replacements across all text; they apply only in constrained contexts.
-
-| Placeholder Label         | What It Detects                                                                  | Notes                                                                                    |
-| ------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `KeywordDetector`         | Values adjacent to common secret keywords (`password`, `token`, `api_key`, etc.) | Masks the value portion of `key = value` / `key: "value"` / `password is value` patterns |
-| `JwtTokenDetector`        | JWT-like tokens                                                                  | Only masked if base64url decoding succeeds and header/payload parse as JSON              |
-| `HexHighEntropyString`    | High-entropy hex strings                                                         | Only masked when quoted, or when keyword context appears nearby                          |
-| `Base64HighEntropyString` | High-entropy base64/base64url-ish strings                                        | Only masked when quoted, or when keyword context appears nearby                          |
+Forked from [`pratikbin/opencode-redactor`](https://github.com/pratikbin/opencode-redactor). Original detection engine and plugin by pratikbin. MIT licensed; see `LICENSE`.
