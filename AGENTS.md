@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 ## Project Overview
 
@@ -11,7 +11,7 @@
 - **Dependency Policy:** Zero external npm dependencies at runtime. Uses native JS/TS features and Bun built-ins only.
 - **Key Files:**
   - `opencode-redactor.ts` contains both the plugin hooks and masking logic (single-file plugin). This file is intended to be copied/symlinked into a project's `.opencode/plugins/` directory.
-  - `index.js` is the npm package root entrypoint and forwards to `dist/opencode-redactor.js` for directory import compatibility.
+  - `index.ts` is the OpenCode V2 entrypoint; it wraps the masking helpers exported by `opencode-redactor.ts`.
   - `index.d.ts` provides package-level types for TypeScript consumers.
   - `package.json` provides npm publish metadata and build scripts.
 
